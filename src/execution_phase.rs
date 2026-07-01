@@ -14,8 +14,11 @@ use serde::{Deserialize, Serialize};
 /// No API keys in execInputs or repo. dxFeed access goes through the SEDA data proxy.
 
 // ── SEDA dxFeed Data Proxy (testnet) ────────────────────────────────
-const DXFEED_PROXY_TESTNET: &str = "http://98.84.79.123:5384/proxy/equity";
-// Mainnet: http://seda-proxy.dxfeed.com:5384/proxy/equity
+// /equity   = normal session hours only
+// /uslf_q   = quotes including overnight/extended hours (preferred)
+// /uslf_t   = trades including overnight/extended hours
+const DXFEED_PROXY_BASE: &str = "http://98.84.79.123:5384/proxy";
+// Mainnet: http://seda-proxy.dxfeed.com:5384/proxy
 
 // ── FRED API (SOFR) ─────────────────────────────────────────────────
 const FRED_API: &str = "https://api.stlouisfed.org/fred/series/observations";
@@ -135,53 +138,64 @@ pub struct ExecutionResult {
 
 // ── Adapter: dxFeed via SEDA Data Proxy ─────────────────────────────
 
-fn fetch_etf_proxy(ticker: &str) -> Signal {
-    let url = format!("{}/{}", DXFEED_PROXY_TESTNET, ticker);
-    log!("dxFeed proxy: {}", url);
+/// Parse a dxFeed proxy response into a price
+fn parse_dxfeed_price(bytes: &[u8], ticker: &str) -> Option<f64> {
+    let v: serde_json::Value = serde_json::from_slice(bytes).ok()?;
 
-    let resp = proxy_http_fetch(&url, None, None);
-    if !resp.is_ok() {
-        log!("dxFeed proxy failed (status {})", resp.status);
-        return Signal { name: "dxFeed-proxy".into(), value: 0, ok: false };
-    }
-
-    let v: serde_json::Value = match serde_json::from_slice(&resp.bytes) {
-        Ok(v) => v,
-        Err(e) => {
-            log!("dxFeed proxy parse error: {}", e);
-            return Signal { name: "dxFeed-proxy".into(), value: 0, ok: false };
-        }
-    };
-
-    // dxFeed proxy response format — try common field paths
-    let price = v["price"].as_f64()
+    // Try direct fields
+    v["price"].as_f64()
         .or_else(|| v["last"].as_f64())
         .or_else(|| v["data"]["price"].as_f64())
         .or_else(|| {
             let bid = v["bid"].as_f64().unwrap_or(0.0);
             let ask = v["ask"].as_f64().unwrap_or(0.0);
-            if bid > 0.0 && ask > 0.0 { Some((bid + ask) / 2.0) } else if bid > 0.0 { Some(bid) } else if ask > 0.0 { Some(ask) } else { None }
+            if bid > 0.0 && ask > 0.0 { Some((bid + ask) / 2.0) }
+            else if bid > 0.0 { Some(bid) }
+            else if ask > 0.0 { Some(ask) }
+            else { None }
         })
         .or_else(|| {
-            // Try Quote format: { "Quote": { "JAAA": { "bidPrice": ..., "askPrice": ... } } }
+            // Quote format: { "Quote": { "JAAA": { "bidPrice": ..., "askPrice": ... } } }
             let q = &v["Quote"];
             let bid = q[ticker]["bidPrice"].as_f64().unwrap_or(0.0);
             let ask = q[ticker]["askPrice"].as_f64().unwrap_or(0.0);
             if bid > 0.0 && ask > 0.0 { Some((bid + ask) / 2.0) }
             else if bid > 0.0 { Some(bid) }
             else { q[ticker]["lastPrice"].as_f64() }
-        });
+        })
+        .filter(|p| *p > 0.0)
+}
 
-    match price {
-        Some(p) if p > 0.0 => {
-            log!("ETF {} (dxFeed proxy): ${:.4}", ticker, p);
-            Signal { name: "dxFeed-proxy".into(), value: (p * 1_000_000.0).round() as u64, ok: true }
+fn fetch_etf_proxy(ticker: &str) -> Signal {
+    // Try uslf_q first (extended hours quotes), then equity (normal session)
+    let endpoints = [
+        format!("{}/uslf_q/{}", DXFEED_PROXY_BASE, ticker),
+        format!("{}/equity/{}", DXFEED_PROXY_BASE, ticker),
+    ];
+
+    for url in &endpoints {
+        log!("dxFeed proxy: {}", url);
+        let resp = proxy_http_fetch(url, None, None);
+
+        if !resp.is_ok() {
+            log!("  failed (status {})", resp.status);
+            continue;
         }
-        _ => {
-            log!("dxFeed proxy: no valid price in response");
-            Signal { name: "dxFeed-proxy".into(), value: 0, ok: false }
+
+        if let Some(price) = parse_dxfeed_price(&resp.bytes, ticker) {
+            log!("ETF {} (dxFeed proxy): ${:.4}", ticker, price);
+            return Signal {
+                name: "dxFeed-proxy".into(),
+                value: (price * 1_000_000.0).round() as u64,
+                ok: true,
+            };
         }
+
+        log!("  no valid price in response");
     }
+
+    log!("dxFeed proxy: all endpoints failed for {}", ticker);
+    Signal { name: "dxFeed-proxy".into(), value: 0, ok: false }
 }
 
 // ── Adapter: FRED SOFR ──────────────────────────────────────────────
