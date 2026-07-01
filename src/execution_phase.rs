@@ -19,7 +19,7 @@ const DXFEED_PROXY_TESTNET: &str = "http://98.84.79.123:5384/proxy/equity";
 
 // ── FRED API (SOFR) ─────────────────────────────────────────────────
 const FRED_API: &str = "https://api.stlouisfed.org/fred/series/observations";
-const FRED_KEY: &str = "0d3979a320104fe9abe1984ec82ef30f";
+// FRED key is passed via config.fred_key — never hardcoded
 
 // ── Session detection ───────────────────────────────────────────────
 
@@ -76,6 +76,9 @@ pub struct Config {
     pub prev_mark: u64,
     #[serde(default)]
     pub blend_start_ts: u64,
+    /// FRED API key — passed via executor/proxy config, not hardcoded
+    #[serde(default)]
+    pub fred_key: String,
 }
 
 fn default_yield_bps() -> u64 { 550 }
@@ -93,6 +96,7 @@ impl Default for Config {
             blend_window_secs: 900, max_deviation_bps: 50,
             etf_ticker: "JAAA".into(), etf_at_strike: 0,
             rate_duration_bps: 0.5, prev_mark: 0, blend_start_ts: 0,
+            fred_key: String::new(),
         }
     }
 }
@@ -182,10 +186,14 @@ fn fetch_etf_proxy(ticker: &str) -> Signal {
 
 // ── Adapter: FRED SOFR ──────────────────────────────────────────────
 
-fn fetch_sofr() -> u64 {
+fn fetch_sofr(fred_key: &str) -> u64 {
+    if fred_key.is_empty() {
+        log!("FRED: no API key provided, skipping SOFR");
+        return 0;
+    }
     let url = format!(
         "{}?series_id=SOFR&api_key={}&file_type=json&sort_order=desc&limit=1",
-        FRED_API, FRED_KEY
+        FRED_API, fred_key
     );
     let resp = http_fetch(&url, None);
     if !resp.is_ok() {
@@ -223,8 +231,8 @@ pub fn execution_phase() -> Result<()> {
     // Fetch ETF via SEDA dxFeed data proxy
     let etf = fetch_etf_proxy(&input.config.etf_ticker);
 
-    // Fetch SOFR from FRED
-    let sofr = fetch_sofr();
+    // Fetch SOFR from FRED (key passed via config)
+    let sofr = fetch_sofr(&input.config.fred_key);
 
     let result = ExecutionResult {
         ts: input.timestamp,
