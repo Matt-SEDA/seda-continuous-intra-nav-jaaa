@@ -1,0 +1,22 @@
+{
+  "name": "continuous-intra-nav-jaaa",
+  "version": "1.0.0",
+  "description": "Continuous intra-NAV oracle for Centrifuge JAAA — anchored to official NAV, drift-tracked via listed ETF + rates, dynamic snap/blend at strikes. Built on SEDA.",
+  "type": "module",
+  "scripts": {
+    "build": "make build",
+    "deploy": "bun run build && bunx seda-sdk oracle-program upload ./target/wasm32-wasip1/release-wasm/continuous-intra-nav-jaaa.wasm",
+    "test": "bun test tests/ src/"
+  },
+  "license": "MIT",
+  "devDependencies": {
+    "@seda-protocol/dev-tools": "^1.0.3",
+    "@types/bun": "^1.2.22",
+    "bignumber.js": "^9.3.1",
+    "binaryen": "^124.0.0",
+    "wabt": "^1.0.37"
+  },
+  "dependencies": {
+    "@seda-protocol/vm": "^1.1.0"
+  }
+}
